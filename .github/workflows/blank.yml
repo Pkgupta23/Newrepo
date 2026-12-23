@@ -1,0 +1,73 @@
+
+name: Windows RDP via Tailscale
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 360
+
+    steps:
+      - name: Enable Windows RDP
+        shell: powershell
+        run: |
+          Set-ItemProperty `
+            -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' `
+            -Name 'fDenyTSConnections' -Value 0
+
+          Enable-NetFirewallRule -DisplayGroup "Remote Desktop"
+
+          $password = "${{ secrets.RDP_PASSWORD }}"
+
+          if ([string]::IsNullOrWhiteSpace($password)) {
+            throw "RDP_PASSWORD secret is missing"
+          }
+
+          $securePassword = ConvertTo-SecureString $password -AsPlainText -Force
+
+          if (Get-LocalUser -Name "runneradmin" -ErrorAction SilentlyContinue) {
+            Set-LocalUser -Name "runneradmin" -Password $securePassword
+          } else {
+            New-LocalUser -Name "runneradmin" -Password $securePassword
+          }
+
+          Add-LocalGroupMember -Group "Remote Desktop Users" -Member "runneradmin"
+
+      - name: Install and Connect Tailscale
+        shell: powershell
+        env:
+          TS_AUTHKEY: ${{ secrets.TS_AUTHKEY }}
+        run: |
+          Invoke-WebRequest `
+            -Uri "https://pkgs.tailscale.com/stable/tailscale-setup-latest.exe" `
+            -OutFile "tailscale-setup.exe"
+
+          Start-Process ".\tailscale-setup.exe" `
+            -ArgumentList "/quiet" -Wait
+
+          $tailscale = "C:\Program Files\Tailscale\tailscale.exe"
+
+          & $tailscale up --authkey="$env:TS_AUTHKEY"
+
+          Start-Sleep -Seconds 5
+
+          $ip = & $tailscale ip -4
+
+          Write-Host "================================"
+          Write-Host "WINDOWS RDP READY"
+          Write-Host "RDP IP: $ip"
+          Write-Host "Username: runneradmin"
+          Write-Host "================================"
+
+      - name: Keep RDP Alive
+        shell: powershell
+        run: |
+          for ($i = 1; $i -le 350; $i++) {
+            Start-Sleep -Seconds 60
+
+            if ($i % 10 -eq 0) {
+              Write-Host "RDP Active: $i / 350 minutes"
+            }
+          }
